@@ -409,6 +409,23 @@ async function importFiles(files) {
   toast(msg.join(' · '));
 }
 
+// Recoge lo que el service worker guardo al recibir canciones desde el menu Compartir
+async function importShared() {
+  const result = new URLSearchParams(location.search).get('compartido');
+  if (!result) return;
+  history.replaceState(null, '', location.pathname + location.hash);
+  if (result === 'vacio') return toast('No llegó ningún archivo de audio');
+  if (result !== 'ok') return toast('No se pudo recibir la canción. Prueba con Agregar canciones');
+  try {
+    const r = indexedDB.open('mi-musica-compartir', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('files', { autoIncrement: true });
+    const box = await req(r), files = await req(box.transaction('files').objectStore('files').getAll());
+    await importFiles(files);
+    await req(box.transaction('files', 'readwrite').objectStore('files').clear());
+    box.close();
+  } catch (e) { console.error(e); toast('No se pudo recibir la canción. Prueba con Agregar canciones'); }
+}
+
 /* ---------- reproductor ---------- */
 // Dos reproductores: 'audio' es siempre el de la cancion actual; el otro solo suena durante una transicion
 const decks = [$('audio'), $('audio2')];
@@ -912,6 +929,7 @@ addEventListener('drop', (e) => { e.preventDefault(); document.body.classList.re
   audio.volume = prefs.volume; $('vol').value = prefs.volume;
   if (!canFade) $('volRow').hidden = true;
   showModes(); showPlaying(); render();
+  importShared();
   if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch((e) => console.warn(e));
 })();
 </script>
