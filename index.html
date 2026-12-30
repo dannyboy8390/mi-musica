@@ -44,7 +44,7 @@
   .btn svg{width:20px;height:20px}
   .btn.main{background:var(--mango);color:var(--on-mango)}
   .btn.bad{background:var(--coral);color:#2B0B03}
-  .btn[aria-pressed=true]{color:var(--mango)}
+  .btn[aria-pressed=true]{color:var(--mango);box-shadow:inset 0 0 0 2px var(--mango)}
   input[type=text],input[type=search]{width:100%;min-height:44px;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:0 14px}
   input::placeholder{color:var(--soft)}
   .search{margin-bottom:12px}
@@ -492,6 +492,7 @@ function showModes() {
   r.setAttribute('aria-pressed', prefs.repeat !== 'off');
   r.setAttribute('aria-label', { off: 'Repetir: no', all: 'Repetir: todas', one: 'Repetir: esta canción' }[prefs.repeat]);
   setIcon(r, prefs.repeat === 'one' ? 'one' : 'repeat');
+  document.querySelectorAll('.loop').forEach((b) => b.setAttribute('aria-pressed', prefs.repeat === 'all'));
 }
 function showPlaying() {
   const on = !audio.paused;
@@ -675,9 +676,15 @@ function songRow(s, i, ids, p) {
 }
 const songList = (arr, p) => { const ids = arr.map((s) => s.id); return h('ul', { class: 'list' }, arr.map((s, i) => songRow(s, i, ids, p))); };
 const pickFiles = () => $('files').click();
+// Repite la lista entera sin parar; comparte estado con el boton de repetir del reproductor
+const loopBtn = () => h('button', { class: 'btn loop', 'aria-pressed': String(prefs.repeat === 'all'), onclick: () => {
+  prefs.repeat = prefs.repeat === 'all' ? 'off' : 'all'; savePrefs(); showModes();
+  toast(prefs.repeat === 'all' ? 'La lista se repetirá sin parar' : 'La lista ya no se repite');
+} }, icon('repeat'), 'Repetir');
 const playBtns = (arr) => [
   h('button', { class: 'btn main', onclick: () => { if (prefs.shuffle) setShuffle(false); playFrom(arr.map((s) => s.id)); } }, icon('play'), 'Reproducir'),
-  h('button', { class: 'btn', onclick: () => { prefs.shuffle = true; savePrefs(); showModes(); playFrom(arr.map((s) => s.id)); } }, icon('shuffle'), 'Aleatorio')
+  h('button', { class: 'btn', onclick: () => { prefs.shuffle = true; savePrefs(); showModes(); playFrom(arr.map((s) => s.id)); } }, icon('shuffle'), 'Aleatorio'),
+  loopBtn()
 ];
 const total = (arr) => { const m = Math.round(arr.reduce((n, s) => n + s.duration, 0) / 60); return plural(arr.length) + (m ? ' · ' + (m >= 60 ? Math.floor(m / 60) + ' h ' + (m % 60) + ' min' : m + ' min') : ''); };
 const backLink = () => h('button', { class: 'ico', style: 'margin:-8px 0 4px -12px', 'aria-label': 'Volver a playlists', onclick: () => { location.hash = '#/playlists'; } }, icon('back'));
