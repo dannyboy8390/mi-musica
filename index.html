@@ -416,6 +416,31 @@ let audio = decks[0];
 const onAudio = (ev, fn) => decks.forEach((d) => d.addEventListener(ev, () => { if (d === audio) fn(); }));
 // En iPhone el volumen no se puede cambiar desde una pagina, asi que alli no hay fundidos
 const canFade = (() => { const a = new Audio(); a.volume = 0.5; return a.volume === 0.5; })();
+// Chrome en Android puede pausar el audio con volumen 0 si la pantalla esta apagada: las transiciones nunca bajan de aqui
+const MIN_VOL = 0.01;
+// Pista muda en bucle que acompaña a la musica: evita que Android de por terminada la reproduccion entre dos canciones
+const keep = new Audio();
+keep.loop = true;
+keep.src = URL.createObjectURL((() => {
+  const rate = 8000, n = rate * 10, d = new DataView(new ArrayBuffer(44 + n * 2));
+  const txt = (o, s) => [...s].forEach((c, i) => d.setUint8(o + i, c.charCodeAt(0)));
+  txt(0, 'RIFF'); d.setUint32(4, 36 + n * 2, true); txt(8, 'WAVEfmt '); d.setUint32(16, 16, true);
+  d.setUint16(20, 1, true); d.setUint16(22, 1, true); d.setUint32(24, rate, true); d.setUint32(28, rate * 2, true);
+  d.setUint16(32, 2, true); d.setUint16(34, 16, true); txt(36, 'data'); d.setUint32(40, n * 2, true);
+  return new Blob([d], { type: 'audio/wav' });
+})());
+const keepOn = () => { if (keep.paused) keep.play().catch(() => {}); };
+// true desde que se pide una cancion hasta que suena de verdad
+let starting = false;
+
+/* registro tecnico (solo en este dispositivo, sin nombres de canciones) para diagnosticar cortes */
+let trace = []; try { trace = JSON.parse(localStorage.getItem('mi-musica-registro') || '[]'); } catch (e) { /* registro ilegible */ }
+function note(what) {
+  const other = decks.find((d) => d !== audio);
+  trace.push(`${new Date().toLocaleTimeString('es', { hour12: false })} ${document.hidden ? 'oculta' : 'visible'} ${what} t=${audio.currentTime.toFixed(0)}/${(audio.duration || 0).toFixed(0)} vol=${audio.volume.toFixed(2)}${audio.paused ? ' pausada' : ''}${fading ? ' transicion otra=' + (other.paused ? 'pausada' : 'suena') : ''}${keep.paused ? ' base=no' : ''}`);
+  trace = trace.slice(-120);
+  try { localStorage.setItem('mi-musica-registro', JSON.stringify(trace)); } catch (e) { /* sin espacio */ }
+}
 let queue = [], original = [], pos = -1, current = null, loadToken = 0;
 // La siguiente cancion se deja lista en memoria: con la pantalla apagada el telefono puede frenar lecturas tardias
 const ready = new Map();
@@ -443,8 +468,9 @@ function start(id, file) {
   if (audio.url) URL.revokeObjectURL(audio.url);
   audio.url = URL.createObjectURL(file);
   audio.src = audio.url;
-  audio.volume = fading ? 0 : prefs.volume;
-  audio.play().catch((e) => { if (e.name === 'NotAllowedError') toast('Toca reproducir para empezar'); });
+  audio.volume = fading ? Math.min(MIN_VOL, prefs.volume) : prefs.volume;
+  starting = true; keepOn();
+  audio.play().catch((e) => { if (e.name !== 'AbortError') note('rechazada ' + e.name); if (e.name === 'NotAllowedError') toast('Toca reproducir para empezar'); });
 }
 
 /* transiciones: el final de una cancion se funde con el principio de la siguiente */
@@ -454,8 +480,9 @@ function fadeTick() {
   if (!fading) { maybeFade(); return; }
   // Se mide con el tiempo de la cancion nueva: si tarda en arrancar, la anterior no baja antes de tiempo
   const k = Math.min(1, audio.currentTime / fading.len);
-  fading.old.volume = prefs.volume * Math.cos(k * Math.PI / 2);
-  audio.volume = prefs.volume * Math.sin(k * Math.PI / 2);
+  const level = (x) => Math.max(Math.min(MIN_VOL, prefs.volume), prefs.volume * x);
+  fading.old.volume = level(Math.cos(k * Math.PI / 2));
+  audio.volume = level(Math.sin(k * Math.PI / 2));
   if (k === 1) endFade();
 }
 function endFade() {
@@ -481,10 +508,36 @@ function maybeFade() {
   audio = decks.find((d) => d !== old);
   // El temporizador da suavidad; con la pantalla apagada bastan los avisos 'timeupdate'
   fading = { old, len: Math.min(len, left), timer: setInterval(fadeTick, 60) };
-  start(id, ready.get(id));
+  start(id, ready.get(id)); note('transicion');
   showCurrent(); showPlaying(); preload();
 }
 decks.forEach((d) => d.addEventListener('timeupdate', fadeTick));
+// Pausa pedida por la persona o por el final de la lista
+function pauseAll() { starting = false; endFade(); audio.pause(); keep.pause(); }
+function resume() { keepOn(); audio.play().catch(() => {}); }
+function onPause() {
+  note('pausa');
+  showPlaying();
+  if (audio.ended || !audio.getAttribute('src')) return; // solo termino la cancion: sigue la proxima
+  if (fading && !fading.old.paused) {
+    // El telefono paro la cancion que entraba, pero la anterior sigue: no se corta, se reintenta
+    const f = fading;
+    setTimeout(() => {
+      if (fading !== f || !audio.paused) return;
+      if (f.old.paused && !f.old.ended) return pauseAll();
+      note('reintento'); audio.play().catch(() => {});
+    }, 300);
+    return;
+  }
+  if (starting && audio.currentTime === 0) return; // todavia no arranca: se reintenta al volver a la app
+  pauseAll();
+}
+document.addEventListener('visibilitychange', () => {
+  note(document.hidden ? 'se oculta' : 'vuelve');
+  if (!document.hidden && starting && audio.paused && audio.getAttribute('src')) resume();
+});
+document.addEventListener('freeze', () => note('congelada'));
+document.addEventListener('resume', () => note('descongelada'));
 
 function load() {
   endFade();
@@ -493,7 +546,7 @@ function load() {
   if (!current) return stop();
   showCurrent();
   if (ready.has(id)) { start(id, ready.get(id)); preload(); return; }
-  audio.pause();
+  starting = true; audio.pause();
   getFile(id).then((f) => {
     if (token !== loadToken) return;
     if (!f) return toast('No se encontró el archivo de esta canción');
@@ -508,7 +561,7 @@ function preload() {
   if (next && !ready.has(next)) getFile(next).then((f) => { if (f) ready.set(next, f); }).catch(() => {});
 }
 function stop() {
-  endFade(); loadToken++; audio.pause(); audio.removeAttribute('src'); audio.load();
+  pauseAll(); loadToken++; audio.removeAttribute('src'); audio.load();
   current = null; queue = []; original = []; pos = -1; ready.clear();
   if ($('full').open) $('full').close();
   showCurrent();
@@ -516,7 +569,7 @@ function stop() {
 function next(auto) {
   if (!queue.length) return;
   if (auto && prefs.repeat === 'one') { audio.currentTime = 0; audio.play(); return; }
-  if (auto && pos + 1 >= queue.length && prefs.repeat === 'off') { audio.currentTime = 0; return; }
+  if (auto && pos + 1 >= queue.length && prefs.repeat === 'off') { audio.currentTime = 0; pauseAll(); showPlaying(); return; }
   advance(); load();
 }
 function advance() {
@@ -529,7 +582,7 @@ function prev() {
   pos = pos > 0 ? pos - 1 : queue.length - 1;
   load();
 }
-function toggle() { if (!current) return; if (audio.paused) audio.play().catch(() => {}); else audio.pause(); }
+function toggle() { if (!current) return; if (audio.paused) resume(); else pauseAll(); }
 function setShuffle(on) {
   prefs.shuffle = on;
   if (on) prefs.repeat = 'all'; else prefs.dj = false; // el aleatorio y la mezcla no paran al final de la lista
@@ -584,6 +637,11 @@ function showCurrent() {
     });
   }
 }
+// La pantalla de bloqueo muestra el avance de la cancion, no el de la pista muda
+function showPosition() {
+  if (!('mediaSession' in navigator) || !navigator.mediaSession.setPositionState || !isFinite(audio.duration) || !audio.duration) return;
+  try { navigator.mediaSession.setPositionState({ duration: audio.duration, position: Math.min(audio.currentTime, audio.duration), playbackRate: 1 }); } catch (e) { /* no disponible */ }
+}
 let dragging = false;
 function showTime() {
   const d = isFinite(audio.duration) && audio.duration ? audio.duration : (current ? current.duration : 0), t = audio.currentTime || 0;
@@ -595,9 +653,11 @@ function showTime() {
   $('tNow').textContent = fmt(t);
 }
 onAudio('timeupdate', showTime);
-onAudio('play', showPlaying);
-onAudio('pause', () => { endFade(); showPlaying(); });
-onAudio('ended', () => next(true));
+onAudio('play', () => { keepOn(); showPlaying(); });
+onAudio('playing', () => { starting = false; note('suena'); showPosition(); });
+onAudio('seeked', showPosition);
+onAudio('pause', onPause);
+onAudio('ended', () => { note('termina'); next(true); });
 onAudio('error', () => { if (current && audio.getAttribute('src')) toast('Este dispositivo no puede reproducir “' + current.title + '”'); });
 onAudio('loadedmetadata', () => {
   showTime();
@@ -612,7 +672,7 @@ $('fullHeart').addEventListener('click', () => toggleFav(current));
 $('fullMenu').addEventListener('click', () => songMenu(current, null));
 if ('mediaSession' in navigator) {
   const on = (a, f) => { try { navigator.mediaSession.setActionHandler(a, f); } catch (e) { /* accion no disponible */ } };
-  on('play', () => audio.play()); on('pause', () => audio.pause());
+  on('play', resume); on('pause', pauseAll);
   on('previoustrack', prev); on('nexttrack', () => next(false));
   on('seekto', (d) => { endFade(); audio.currentTime = d.seekTime; });
 }
@@ -708,6 +768,13 @@ function deleteSong(s) {
     render(); toast('Canción borrada');
   });
 }
+function showTrace() {
+  const text = navigator.userAgent + '\n' + trace.join('\n');
+  openDlg(h('h2', {}, 'Registro de cortes'), h('p', { class: 'soft' }, 'Datos técnicos de las últimas reproducciones, sin nombres de canciones. Cópialos si la música se corta.'),
+    h('pre', { class: 'scroll soft', style: 'white-space:pre-wrap;font-size:12px' }, text),
+    h('div', { class: 'foot' }, h('button', { class: 'btn', onclick: () => dlg.close() }, 'Cerrar'),
+      h('button', { class: 'btn main', onclick: () => navigator.clipboard.writeText(text).then(() => toast('Registro copiado'), () => toast('No se pudo copiar')) }, 'Copiar')));
+}
 function songMenu(s, p) {
   openDlg(h('h2', {}, s.title),
     act('next', 'Reproducir a continuación', () => playNext(s)),
@@ -717,6 +784,7 @@ function songMenu(s, p) {
     })),
     p && act('minus', 'Quitar de esta playlist', () => { p.songs = p.songs.filter((x) => x !== s.id); saveList(p); render(); toast('Quitada de “' + p.name + '”'); }),
     act('trash', 'Borrar de la app', () => deleteSong(s)),
+    $('full').open && act('list', 'Registro de cortes', showTrace),
     h('div', { class: 'foot' }, cancelBtn()));
 }
 
