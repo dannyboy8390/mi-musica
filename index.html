@@ -742,18 +742,22 @@ function addToList(s) {
 }
 function pickSongs(p) {
   if (!songs.size) return toast('Primero agrega canciones en la pestaña Canciones');
+  // Solo las canciones que aun no estan en ninguna playlist (Favoritas no cuenta como playlist)
+  const used = new Set(lists.flatMap((l) => l.songs));
+  const free = allSongs().filter((s) => !used.has(s.id));
   const chosen = new Set(), box = h('div', { class: 'scroll' });
   const go = h('button', { class: 'btn main', disabled: true, onclick: () => { p.songs.push(...chosen); saveList(p); dlg.close(); render(); toast(chosen.size === 1 ? '1 canción agregada' : chosen.size + ' canciones agregadas'); } }, 'Agregar');
   const draw = (q) => {
-    const found = findSongs(allSongs().filter((s) => !p.songs.includes(s.id)), q);
+    const found = findSongs(free, q);
     box.replaceChildren(...(found.length ? found.map((s) => {
       const c = h('input', { type: 'checkbox', onchange: () => { c.checked ? chosen.add(s.id) : chosen.delete(s.id); go.disabled = !chosen.size; go.textContent = chosen.size ? `Agregar (${chosen.size})` : 'Agregar'; } });
       c.checked = chosen.has(s.id);
       return h('label', { class: 'pick' }, c, art(s), h('span', {}, h('b', { class: 'cut', style: 'display:block' }, s.title), h('span', { class: 'soft cut', style: 'display:block' }, s.artist || 'Artista desconocido')));
-    }) : [h('p', { class: 'soft' }, q ? 'Ninguna canción coincide.' : 'Todas tus canciones ya están en esta playlist.')]));
+    }) : [h('p', { class: 'soft' }, free.length ? 'Ninguna canción sin playlist coincide.' : 'Todas tus canciones ya están en alguna playlist.')]));
   };
   draw('');
-  openDlg(h('h2', {}, 'Agregar a “' + p.name + '”'),
+  openDlg(h('h2', { style: 'margin-bottom:4px' }, 'Agregar a “' + p.name + '”'),
+    h('p', { class: 'soft', style: 'margin-bottom:12px' }, 'Canciones sin playlist: ' + free.length),
     h('input', { type: 'search', placeholder: 'Buscar canción o artista', 'aria-label': 'Buscar', oninput: (e) => draw(e.target.value) }),
     box, h('div', { class: 'foot' }, cancelBtn(), go));
 }
