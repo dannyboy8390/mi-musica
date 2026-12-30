@@ -415,12 +415,20 @@ const ready = new Map();
 const getFile = async (id) => ready.get(id) || (await req(db.transaction('files').objectStore('files').get(id)));
 function mix(arr) { for (let i = arr.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [arr[i], arr[j]] = [arr[j], arr[i]]; } return arr; }
 
+// Orden ya mezclado de la proxima vuelta, listo antes de que acabe la ultima cancion
+let upcoming = null;
+// Mezcla evitando empezar por la cancion que esta sonando
+function mixAfter(ids, last) {
+  const q = mix([...ids]);
+  if (q.length > 1 && q[0] === last) q.push(q.shift());
+  return q;
+}
 function playFrom(ids, startId) {
   if (!ids.length) return;
+  upcoming = null;
   original = [...ids];
   if (prefs.shuffle) {
-    startId = startId || ids[Math.floor(Math.random() * ids.length)];
-    queue = [startId, ...mix(ids.filter((x) => x !== startId))]; pos = 0;
+    queue = startId ? [startId, ...mix(ids.filter((x) => x !== startId))] : mixAfter(ids, current && current.id); pos = 0;
   } else { queue = [...ids]; pos = startId ? ids.indexOf(startId) : 0; }
   load();
 }
@@ -444,7 +452,9 @@ function load() {
   }).catch(() => toast('No se pudo leer la canción'));
 }
 function preload() {
-  const next = pos + 1 < queue.length ? queue[pos + 1] : queue[0];
+  const last = pos + 1 >= queue.length;
+  upcoming = last && prefs.shuffle ? mixAfter(queue, queue[pos]) : null;
+  const next = last ? (upcoming || queue)[0] : queue[pos + 1];
   for (const k of ready.keys()) if (k !== next && k !== queue[pos]) ready.delete(k);
   if (next && !ready.has(next)) getFile(next).then((f) => { if (f) ready.set(next, f); }).catch(() => {});
 }
@@ -459,7 +469,7 @@ function next(auto) {
   if (auto && prefs.repeat === 'one') { audio.currentTime = 0; audio.play(); return; }
   if (pos + 1 < queue.length) pos++;
   else if (auto && prefs.repeat === 'off') { audio.currentTime = 0; return; }
-  else pos = 0;
+  else { if (upcoming) queue = upcoming; pos = 0; }
   load();
 }
 function prev() {
@@ -483,7 +493,7 @@ function cycleRepeat() {
   prefs.repeat = { off: 'all', all: 'one', one: 'off' }[prefs.repeat]; savePrefs(); showModes();
   toast({ off: 'Sin repetir', all: 'Repetir todas', one: 'Repetir esta canción' }[prefs.repeat]);
 }
-const actions = { toggle, prev, next: () => next(false), shuffle: () => setShuffle(!prefs.shuffle), repeat: cycleRepeat };
+const actions = { toggle, prev, next: () => next(false), shuffle: () => { setShuffle(!prefs.shuffle); toast(prefs.shuffle ? 'Aleatorio activado' : 'Aleatorio desactivado'); }, repeat: cycleRepeat };
 document.querySelectorAll('[data-do]').forEach((b) => b.addEventListener('click', () => actions[b.dataset.do]()));
 
 function showModes() {
@@ -492,6 +502,7 @@ function showModes() {
   r.setAttribute('aria-pressed', prefs.repeat !== 'off');
   r.setAttribute('aria-label', { off: 'Repetir: no', all: 'Repetir: todas', one: 'Repetir: esta canción' }[prefs.repeat]);
   setIcon(r, prefs.repeat === 'one' ? 'one' : 'repeat');
+  document.querySelectorAll('.mix').forEach((b) => b.setAttribute('aria-pressed', prefs.shuffle));
   document.querySelectorAll('.loop').forEach((b) => b.setAttribute('aria-pressed', prefs.repeat === 'all'));
 }
 function showPlaying() {
@@ -681,9 +692,16 @@ const loopBtn = () => h('button', { class: 'btn loop', 'aria-pressed': String(pr
   prefs.repeat = prefs.repeat === 'all' ? 'off' : 'all'; savePrefs(); showModes();
   toast(prefs.repeat === 'all' ? 'La lista se repetirá sin parar' : 'La lista ya no se repite');
 } }, icon('repeat'), 'Repetir');
+// Activa el aleatorio y salta a otra cancion; si esta lista ya suena en aleatorio, vuelve al orden normal
+function mixList(ids) {
+  const same = current && ids.length === original.length && ids.every((x) => original.includes(x));
+  if (prefs.shuffle && same) { setShuffle(false); return toast('Aleatorio desactivado: sigue el orden de la lista'); }
+  prefs.shuffle = true; savePrefs(); showModes(); playFrom(ids);
+  toast(ids.length > 1 ? 'Aleatorio activado' : 'Agrega más canciones para mezclarlas');
+}
 const playBtns = (arr) => [
   h('button', { class: 'btn main', onclick: () => { if (prefs.shuffle) setShuffle(false); playFrom(arr.map((s) => s.id)); } }, icon('play'), 'Reproducir'),
-  h('button', { class: 'btn', onclick: () => { prefs.shuffle = true; savePrefs(); showModes(); playFrom(arr.map((s) => s.id)); } }, icon('shuffle'), 'Aleatorio'),
+  h('button', { class: 'btn mix', 'aria-pressed': String(prefs.shuffle), onclick: () => mixList(arr.map((s) => s.id)) }, icon('shuffle'), 'Aleatorio'),
   loopBtn()
 ];
 const total = (arr) => { const m = Math.round(arr.reduce((n, s) => n + s.duration, 0) / 60); return plural(arr.length) + (m ? ' · ' + (m >= 60 ? Math.floor(m / 60) + ' h ' + (m % 60) + ' min' : m + ' min') : ''); };
