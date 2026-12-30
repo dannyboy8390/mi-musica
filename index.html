@@ -736,11 +736,11 @@ function viewList(p) {
 function render() {
   const [, view, id] = location.hash.split('/');
   const p = view === 'playlist' && lists.find((x) => x.id === id);
-  const kids = p ? viewList(p) : view === 'favoritas' ? viewFavs() : view === 'playlists' || view === 'playlist' ? viewLists() : viewSongs();
+  const kids = p ? viewList(p) : view === 'favoritas' ? viewFavs() : view === 'canciones' ? viewSongs() : viewLists(); // al abrir la app: playlists
   const y = main.scrollTop;
   main.replaceChildren(h('div', { class: 'page' }, kids));
   main.scrollTop = y;
-  document.querySelectorAll('nav a').forEach((a, i) => { if ((i === 1) === /^(playlist|fav)/.test(view || '')) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
+  document.querySelectorAll('nav a').forEach((a, i) => { if ((i === 0) === (view === 'canciones')) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
   markRow();
 }
 window.addEventListener('hashchange', () => { sorting = false; render(); main.scrollTop = 0; });
