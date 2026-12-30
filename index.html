@@ -193,6 +193,7 @@
 
 <script>
 'use strict';
+const VERSION = 12; // igual que CACHE_NAME en sw.js
 /* ---------- utilidades ---------- */
 const $ = (id) => document.getElementById(id);
 const SVGNS = 'http://www.w3.org/2000/svg';
@@ -740,11 +741,22 @@ function addToList(s) {
       p.songs.push(s.id); saveList(p); render(); toast('Agregada a “' + p.name + '”');
     })), h('div', { class: 'foot' }, cancelBtn()));
 }
+// Copias de la misma cancion ("tema.mp3" y "tema (1).mp3"): mismo titulo y artista, y casi la misma duracion
+const songKey = (s) => norm(s.title).replace(/\s*\(\d{1,2}\)$/, '').trim() + '|' + norm(s.artist).trim();
+const sameSong = (a, b) => songKey(a) === songKey(b) && (!a.duration || !b.duration || Math.abs(a.duration - b.duration) <= 2);
 function pickSongs(p) {
   if (!songs.size) return toast('Primero agrega canciones en la pestaña Canciones');
   // Solo las canciones que aun no estan en ninguna playlist (Favoritas no cuenta como playlist)
   const used = new Set(lists.flatMap((l) => l.songs));
-  const free = allSongs().filter((s) => !used.has(s.id));
+  const seen = new Map(), free = [];
+  const remember = (s) => { const k = songKey(s); if (!seen.has(k)) seen.set(k, []); seen.get(k).push(s); };
+  used.forEach((id) => { if (songs.has(id)) remember(songs.get(id)); });
+  let copies = 0;
+  for (const s of allSongs()) {
+    if (used.has(s.id)) continue;
+    if ((seen.get(songKey(s)) || []).some((o) => sameSong(o, s))) { copies++; continue; }
+    remember(s); free.push(s);
+  }
   const chosen = new Set(), box = h('div', { class: 'scroll' });
   const go = h('button', { class: 'btn main', disabled: true, onclick: () => { p.songs.push(...chosen); saveList(p); dlg.close(); render(); toast(chosen.size === 1 ? '1 canción agregada' : chosen.size + ' canciones agregadas'); } }, 'Agregar');
   const draw = (q) => {
@@ -757,7 +769,7 @@ function pickSongs(p) {
   };
   draw('');
   openDlg(h('h2', { style: 'margin-bottom:4px' }, 'Agregar a “' + p.name + '”'),
-    h('p', { class: 'soft', style: 'margin-bottom:12px' }, 'Canciones sin playlist: ' + free.length),
+    h('p', { class: 'soft', style: 'margin-bottom:12px' }, 'Canciones sin playlist: ' + free.length + (copies ? ` · ${copies} ${copies === 1 ? 'copia repetida oculta' : 'copias repetidas ocultas'}` : '')),
     h('input', { type: 'search', placeholder: 'Buscar canción o artista', 'aria-label': 'Buscar', oninput: (e) => draw(e.target.value) }),
     box, h('div', { class: 'foot' }, cancelBtn(), go));
 }
@@ -880,7 +892,8 @@ function viewLists() {
   return [h('h1', { style: 'margin-bottom:16px' }, 'Playlists'),
     h('div', { class: 'bar' }, h('button', { class: 'btn main', onclick: () => createList([], true) }, icon('plus'), 'Nueva playlist')),
     h('ul', { class: 'list' }, row('#/favoritas', art(null, 'Favoritas'), 'Favoritas', favs.length),
-      [...lists].sort((a, b) => a.name.localeCompare(b.name, 'es')).map((p) => row('#/playlist/' + p.id, art(null, p.name), p.name, p.songs.length)))];
+      [...lists].sort((a, b) => a.name.localeCompare(b.name, 'es')).map((p) => row('#/playlist/' + p.id, art(null, p.name), p.name, p.songs.length))),
+    h('p', { class: 'soft', style: 'margin-top:24px' }, 'Versión ' + VERSION)];
 }
 function viewFavs() {
   const arr = allSongs().filter((s) => s.fav);
@@ -934,7 +947,7 @@ addEventListener('drop', (e) => { e.preventDefault(); document.body.classList.re
   if (!canFade) $('volRow').hidden = true;
   showModes(); showPlaying(); render();
   importShared();
-  if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch((e) => console.warn(e));
+  if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch((e) => console.warn(e));
 })();
 </script>
 </body>

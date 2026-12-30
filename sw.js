@@ -1,10 +1,10 @@
 // Cambia este numero cada vez que subas una version nueva
 const PREFIX = 'mi-musica-';
-const CACHE_NAME = PREFIX + 'v11';
+const CACHE_NAME = PREFIX + 'v12';
 const FILES = ['./', './index.html', './manifest.json', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll(FILES)));
+  event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll(FILES.map((f) => new Request(f, { cache: 'reload' })))));
   self.skipWaiting();
 });
 
@@ -51,7 +51,8 @@ self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
   if (!event.request.url.startsWith(self.registration.scope)) return;
   event.respondWith(
-    fetch(event.request)
+    // no-cache: pregunta siempre al servidor; si no, el navegador reutiliza la version vieja hasta 10 minutos
+    fetch(event.request.url, { cache: 'no-cache' })
       .then((response) => {
         if (response.ok) {
           const copy = response.clone();
