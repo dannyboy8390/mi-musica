@@ -127,6 +127,7 @@
   <symbol id="i-next" viewBox="0 0 24 24"><path d="M5 5v14l10-7zm11 0h3v14h-3z"/></symbol>
   <symbol id="i-prev" viewBox="0 0 24 24"><path d="M19 5v14L9 12zM5 5h3v14H5z"/></symbol>
   <symbol id="i-shuffle" viewBox="0 0 24 24"><path d="M17 3l5 4-5 4V8h-2.2l-8 9H2v-2h3.9l8-9H17zM2 6h4.8l2.6 2.9-1.3 1.5L5.9 8H2zm15 7l5 4-5 4v-3h-3.1l-2.6-2.9 1.3-1.5 2.2 2.4H17z"/></symbol>
+  <symbol id="i-dj" viewBox="0 0 24 24"><path d="M2 5h5c6 0 5 12 11 12v-3l5 4-5 4v-3C10 19 11 7 7 7H2zm0 14h5c1.800 0 3-.9 3.900-2.200l-1.200-2C9 16 8.200 17 7 17H2zM18 2l5 4-5 4V7c-1.700 0-2.800.9-3.700 2.300l-1.200-2C14.200 5.800 15.700 5 18 5z"/></symbol>
   <symbol id="i-repeat" viewBox="0 0 24 24"><path d="M17 1l5 4-5 4V6H6v5H4V4h13zM7 23l-5-4 5-4v3h11v-5h2v7H7z"/></symbol>
   <symbol id="i-one" viewBox="0 0 24 24"><path d="M17 1l5 4-5 4V6H6v5H4V4h13zM7 23l-5-4 5-4v3h11v-5h2v7H7zM11 9h2v6.5h-1.7v-4.7H10V9.6z"/></symbol>
   <symbol id="i-heart" viewBox="0 0 24 24"><path d="M12 21S3 15 3 8.7A4.7 4.7 0 0 1 12 6.500 4.700 4.700 0 0 1 21 8.700C21 15 12 21 12 21z"/></symbol>
@@ -188,6 +189,7 @@
 <div id="toast" role="status" popover="manual"></div>
 <input type="file" id="files" multiple hidden accept="audio/*,.mp3,.m4a,.aac,.ogg,.opus,.wav,.flac">
 <audio id="audio" preload="auto"></audio>
+<audio id="audio2" preload="auto"></audio>
 
 <script>
 'use strict';
@@ -252,7 +254,7 @@ const saveList = (p) => saved(write(['playlists'], (st) => st('playlists').put(p
 const songs = new Map();
 let lists = [];
 let query = '', sorting = false;
-const prefs = Object.assign({ shuffle: false, repeat: 'off', volume: 1 }, JSON.parse(localStorage.getItem('mi-musica-prefs') || '{}'));
+const prefs = Object.assign({ shuffle: false, dj: false, repeat: 'off', volume: 1 }, JSON.parse(localStorage.getItem('mi-musica-prefs') || '{}'));
 const savePrefs = () => localStorage.setItem('mi-musica-prefs', JSON.stringify(prefs));
 const byTitle = (a, b) => a.title.localeCompare(b.title, 'es', { numeric: true });
 const allSongs = () => [...songs.values()].sort(byTitle);
@@ -408,8 +410,13 @@ async function importFiles(files) {
 }
 
 /* ---------- reproductor ---------- */
-const audio = $('audio');
-let queue = [], original = [], pos = -1, current = null, srcURL = null, loadToken = 0;
+// Dos reproductores: 'audio' es siempre el de la cancion actual; el otro solo suena durante una transicion
+const decks = [$('audio'), $('audio2')];
+let audio = decks[0];
+const onAudio = (ev, fn) => decks.forEach((d) => d.addEventListener(ev, () => { if (d === audio) fn(); }));
+// En iPhone el volumen no se puede cambiar desde una pagina, asi que alli no hay fundidos
+const canFade = (() => { const a = new Audio(); a.volume = 0.5; return a.volume === 0.5; })();
+let queue = [], original = [], pos = -1, current = null, loadToken = 0;
 // La siguiente cancion se deja lista en memoria: con la pantalla apagada el telefono puede frenar lecturas tardias
 const ready = new Map();
 const getFile = async (id) => ready.get(id) || (await req(db.transaction('files').objectStore('files').get(id)));
@@ -433,12 +440,54 @@ function playFrom(ids, startId) {
   load();
 }
 function start(id, file) {
-  if (srcURL) URL.revokeObjectURL(srcURL);
-  srcURL = URL.createObjectURL(file);
-  audio.src = srcURL;
+  if (audio.url) URL.revokeObjectURL(audio.url);
+  audio.url = URL.createObjectURL(file);
+  audio.src = audio.url;
+  audio.volume = fading ? 0 : prefs.volume;
   audio.play().catch((e) => { if (e.name === 'NotAllowedError') toast('Toca reproducir para empezar'); });
 }
+
+/* transiciones: el final de una cancion se funde con el principio de la siguiente */
+const FADE = 6; // segundos
+let fading = null;
+function fadeTick() {
+  if (!fading) { maybeFade(); return; }
+  // Se mide con el tiempo de la cancion nueva: si tarda en arrancar, la anterior no baja antes de tiempo
+  const k = Math.min(1, audio.currentTime / fading.len);
+  fading.old.volume = prefs.volume * Math.cos(k * Math.PI / 2);
+  audio.volume = prefs.volume * Math.sin(k * Math.PI / 2);
+  if (k === 1) endFade();
+}
+function endFade() {
+  if (!fading) return;
+  const { old, timer } = fading;
+  fading = null; clearInterval(timer);
+  old.pause(); old.removeAttribute('src'); old.load();
+  if (old.url) { URL.revokeObjectURL(old.url); old.url = null; }
+  audio.volume = prefs.volume;
+}
+function maybeFade() {
+  if (!prefs.dj || !canFade || !current || audio.paused || dragging || prefs.repeat === 'one' || !isFinite(audio.duration)) return;
+  const last = pos + 1 >= queue.length;
+  if (last && prefs.repeat === 'off') return;
+  const id = last ? (upcoming || queue)[0] : queue[pos + 1], song = songs.get(id);
+  if (!song || !ready.has(id)) return;
+  const left = audio.duration - audio.currentTime;
+  const len = Math.min(FADE, audio.duration / 3, (song.duration || Infinity) / 3);
+  if (left > len || left < 0.3) return;
+  const old = audio;
+  advance(); loadToken++;
+  current = song;
+  audio = decks.find((d) => d !== old);
+  // El temporizador da suavidad; con la pantalla apagada bastan los avisos 'timeupdate'
+  fading = { old, len: Math.min(len, left), timer: setInterval(fadeTick, 60) };
+  start(id, ready.get(id));
+  showCurrent(); showPlaying(); preload();
+}
+decks.forEach((d) => d.addEventListener('timeupdate', fadeTick));
+
 function load() {
+  endFade();
   const id = queue[pos], token = ++loadToken;
   current = songs.get(id);
   if (!current) return stop();
@@ -459,7 +508,7 @@ function preload() {
   if (next && !ready.has(next)) getFile(next).then((f) => { if (f) ready.set(next, f); }).catch(() => {});
 }
 function stop() {
-  loadToken++; audio.pause(); audio.removeAttribute('src'); audio.load();
+  endFade(); loadToken++; audio.pause(); audio.removeAttribute('src'); audio.load();
   current = null; queue = []; original = []; pos = -1; ready.clear();
   if ($('full').open) $('full').close();
   showCurrent();
@@ -467,10 +516,12 @@ function stop() {
 function next(auto) {
   if (!queue.length) return;
   if (auto && prefs.repeat === 'one') { audio.currentTime = 0; audio.play(); return; }
+  if (auto && pos + 1 >= queue.length && prefs.repeat === 'off') { audio.currentTime = 0; return; }
+  advance(); load();
+}
+function advance() {
   if (pos + 1 < queue.length) pos++;
-  else if (auto && prefs.repeat === 'off') { audio.currentTime = 0; return; }
   else { if (upcoming) queue = upcoming; pos = 0; }
-  load();
 }
 function prev() {
   if (!queue.length) return;
@@ -480,7 +531,8 @@ function prev() {
 }
 function toggle() { if (!current) return; if (audio.paused) audio.play().catch(() => {}); else audio.pause(); }
 function setShuffle(on) {
-  prefs.shuffle = on; savePrefs();
+  prefs.shuffle = on; if (!on) prefs.dj = false;
+  savePrefs();
   if (current) {
     const id = queue[pos];
     if (on) { queue = [id, ...mix(original.filter((x) => x !== id))]; pos = 0; }
@@ -503,6 +555,7 @@ function showModes() {
   r.setAttribute('aria-label', { off: 'Repetir: no', all: 'Repetir: todas', one: 'Repetir: esta canción' }[prefs.repeat]);
   setIcon(r, prefs.repeat === 'one' ? 'one' : 'repeat');
   document.querySelectorAll('.mix').forEach((b) => b.setAttribute('aria-pressed', prefs.shuffle));
+  document.querySelectorAll('.dj').forEach((b) => b.setAttribute('aria-pressed', prefs.dj));
   document.querySelectorAll('.loop').forEach((b) => b.setAttribute('aria-pressed', prefs.repeat === 'all'));
 }
 function showPlaying() {
@@ -540,18 +593,18 @@ function showTime() {
   $('seek').setAttribute('aria-valuetext', fmt(t) + ' de ' + fmt(d));
   $('tNow').textContent = fmt(t);
 }
-audio.addEventListener('timeupdate', showTime);
-audio.addEventListener('play', showPlaying);
-audio.addEventListener('pause', showPlaying);
-audio.addEventListener('ended', () => next(true));
-audio.addEventListener('error', () => { if (current && audio.getAttribute('src')) toast('Este dispositivo no puede reproducir “' + current.title + '”'); });
-audio.addEventListener('loadedmetadata', () => {
+onAudio('timeupdate', showTime);
+onAudio('play', showPlaying);
+onAudio('pause', () => { endFade(); showPlaying(); });
+onAudio('ended', () => next(true));
+onAudio('error', () => { if (current && audio.getAttribute('src')) toast('Este dispositivo no puede reproducir “' + current.title + '”'); });
+onAudio('loadedmetadata', () => {
   showTime();
   if (current && !current.duration && isFinite(audio.duration)) { current.duration = audio.duration; saveSong(current); }
 });
 $('seek').addEventListener('input', (e) => { dragging = true; $('tNow').textContent = fmt(+e.target.value); });
-$('seek').addEventListener('change', (e) => { dragging = false; audio.currentTime = +e.target.value; showTime(); });
-$('vol').addEventListener('input', (e) => { audio.volume = prefs.volume = +e.target.value; savePrefs(); });
+$('seek').addEventListener('change', (e) => { dragging = false; endFade(); audio.currentTime = +e.target.value; showTime(); });
+$('vol').addEventListener('input', (e) => { prefs.volume = +e.target.value; if (!fading) audio.volume = prefs.volume; savePrefs(); });
 $('openFull').addEventListener('click', () => $('full').showModal());
 $('closeFull').addEventListener('click', () => $('full').close());
 $('fullHeart').addEventListener('click', () => toggleFav(current));
@@ -560,7 +613,7 @@ if ('mediaSession' in navigator) {
   const on = (a, f) => { try { navigator.mediaSession.setActionHandler(a, f); } catch (e) { /* accion no disponible */ } };
   on('play', () => audio.play()); on('pause', () => audio.pause());
   on('previoustrack', prev); on('nexttrack', () => next(false));
-  on('seekto', (d) => { audio.currentTime = d.seekTime; });
+  on('seekto', (d) => { endFade(); audio.currentTime = d.seekTime; });
 }
 document.addEventListener('keydown', (e) => {
   if (e.code === 'Space' && !e.target.closest('input,button,a,dialog:not(#full)')) { e.preventDefault(); toggle(); }
@@ -693,15 +746,22 @@ const loopBtn = () => h('button', { class: 'btn loop', 'aria-pressed': String(pr
   toast(prefs.repeat === 'all' ? 'La lista se repetirá sin parar' : 'La lista ya no se repite');
 } }, icon('repeat'), 'Repetir');
 // Activa el aleatorio y salta a otra cancion; si esta lista ya suena en aleatorio, vuelve al orden normal
-function mixList(ids) {
+function mixList(ids, dj) {
   const same = current && ids.length === original.length && ids.every((x) => original.includes(x));
-  if (prefs.shuffle && same) { setShuffle(false); return toast('Aleatorio desactivado: sigue el orden de la lista'); }
-  prefs.shuffle = true; savePrefs(); showModes(); playFrom(ids);
-  toast(ids.length > 1 ? 'Aleatorio activado' : 'Agrega más canciones para mezclarlas');
+  if (same && (dj ? prefs.dj : prefs.shuffle)) {
+    setShuffle(false);
+    return toast((dj ? 'Mezcla desactivada' : 'Aleatorio desactivado') + ': sigue el orden de la lista');
+  }
+  prefs.shuffle = true; prefs.dj = !!dj;
+  if (dj && prefs.repeat === 'one') prefs.repeat = 'all';
+  savePrefs(); showModes(); playFrom(ids);
+  toast(ids.length < 2 ? 'Agrega más canciones para mezclarlas'
+    : !dj ? 'Aleatorio activado' : canFade ? 'Mezcla activada: canciones al azar con transiciones' : 'Mezcla activada. Este dispositivo no permite transiciones');
 }
 const playBtns = (arr) => [
   h('button', { class: 'btn main', onclick: () => { if (prefs.shuffle) setShuffle(false); playFrom(arr.map((s) => s.id)); } }, icon('play'), 'Reproducir'),
   h('button', { class: 'btn mix', 'aria-pressed': String(prefs.shuffle), onclick: () => mixList(arr.map((s) => s.id)) }, icon('shuffle'), 'Aleatorio'),
+  h('button', { class: 'btn dj', 'aria-pressed': String(prefs.dj), onclick: () => mixList(arr.map((s) => s.id), true) }, icon('dj'), 'Mezcla'),
   loopBtn()
 ];
 const total = (arr) => { const m = Math.round(arr.reduce((n, s) => n + s.duration, 0) / 60); return plural(arr.length) + (m ? ' · ' + (m >= 60 ? Math.floor(m / 60) + ' h ' + (m % 60) + ' min' : m + ' min') : ''); };
@@ -781,7 +841,7 @@ addEventListener('drop', (e) => { e.preventDefault(); document.body.classList.re
     return;
   }
   audio.volume = prefs.volume; $('vol').value = prefs.volume;
-  if (audio.volume !== prefs.volume) $('volRow').hidden = true;
+  if (!canFade) $('volRow').hidden = true;
   showModes(); showPlaying(); render();
   if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch((e) => console.warn(e));
 })();
