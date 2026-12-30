@@ -531,7 +531,8 @@ function prev() {
 }
 function toggle() { if (!current) return; if (audio.paused) audio.play().catch(() => {}); else audio.pause(); }
 function setShuffle(on) {
-  prefs.shuffle = on; if (!on) prefs.dj = false;
+  prefs.shuffle = on;
+  if (on) prefs.repeat = 'all'; else prefs.dj = false; // el aleatorio y la mezcla no paran al final de la lista
   savePrefs();
   if (current) {
     const id = queue[pos];
@@ -545,7 +546,7 @@ function cycleRepeat() {
   prefs.repeat = { off: 'all', all: 'one', one: 'off' }[prefs.repeat]; savePrefs(); showModes();
   toast({ off: 'Sin repetir', all: 'Repetir todas', one: 'Repetir esta canción' }[prefs.repeat]);
 }
-const actions = { toggle, prev, next: () => next(false), shuffle: () => { setShuffle(!prefs.shuffle); toast(prefs.shuffle ? 'Aleatorio activado' : 'Aleatorio desactivado'); }, repeat: cycleRepeat };
+const actions = { toggle, prev, next: () => next(false), shuffle: () => { setShuffle(!prefs.shuffle); toast(prefs.shuffle ? 'Aleatorio activado, sin parar' : 'Aleatorio desactivado'); }, repeat: cycleRepeat };
 document.querySelectorAll('[data-do]').forEach((b) => b.addEventListener('click', () => actions[b.dataset.do]()));
 
 function showModes() {
@@ -752,11 +753,10 @@ function mixList(ids, dj) {
     setShuffle(false);
     return toast((dj ? 'Mezcla desactivada' : 'Aleatorio desactivado') + ': sigue el orden de la lista');
   }
-  prefs.shuffle = true; prefs.dj = !!dj;
-  if (dj && prefs.repeat === 'one') prefs.repeat = 'all';
+  prefs.shuffle = true; prefs.dj = !!dj; prefs.repeat = 'all';
   savePrefs(); showModes(); playFrom(ids);
   toast(ids.length < 2 ? 'Agrega más canciones para mezclarlas'
-    : !dj ? 'Aleatorio activado' : canFade ? 'Mezcla activada: canciones al azar con transiciones' : 'Mezcla activada. Este dispositivo no permite transiciones');
+    : !dj ? 'Aleatorio activado, sin parar' : canFade ? 'Mezcla activada: al azar, con transiciones y sin parar' : 'Mezcla activada. Este dispositivo no permite transiciones');
 }
 const playBtns = (arr) => [
   h('button', { class: 'btn main', onclick: () => { if (prefs.shuffle) setShuffle(false); playFrom(arr.map((s) => s.id)); } }, icon('play'), 'Reproducir'),
@@ -840,6 +840,7 @@ addEventListener('drop', (e) => { e.preventDefault(); document.body.classList.re
       h('p', { class: 'soft' }, 'Este navegador bloquea el almacenamiento. Abre la app fuera del modo privado e inténtalo de nuevo.')));
     return;
   }
+  if (prefs.shuffle) prefs.repeat = 'all';
   audio.volume = prefs.volume; $('vol').value = prefs.volume;
   if (!canFade) $('volRow').hidden = true;
   showModes(); showPlaying(); render();
