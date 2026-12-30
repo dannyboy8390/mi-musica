@@ -1,6 +1,6 @@
 // Cambia este numero cada vez que subas una version nueva
 const PREFIX = 'mi-musica-';
-const CACHE_NAME = PREFIX + 'v5';
+const CACHE_NAME = PREFIX + 'v6';
 const FILES = ['./', './index.html', './manifest.json', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', (event) => {

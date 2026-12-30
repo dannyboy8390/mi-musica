@@ -448,7 +448,7 @@ function start(id, file) {
 }
 
 /* transiciones: el final de una cancion se funde con el principio de la siguiente */
-const FADE = 6; // segundos
+const FADE = 10; // segundos
 let fading = null;
 function fadeTick() {
   if (!fading) { maybeFade(); return; }
